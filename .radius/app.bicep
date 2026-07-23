@@ -15,6 +15,7 @@ resource redisCache 'Radius.Data/redisCaches@2025-08-01-preview' = {
   properties: {
     environment: environment
     application: demoApp.id
+    size: 'S'
     codeReference: 'samples/demo/src/db/redis.ts#L15'
   }
 }
