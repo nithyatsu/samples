@@ -1,6 +1,7 @@
 extension radius
 
 param environment string
+param image string = ''
 
 resource demoApp 'Radius.Core/applications@2025-08-01-preview' = {
   name: 'demo'
