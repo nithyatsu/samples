@@ -42,7 +42,7 @@ env:
   # (containers, persistentVolumes, routes, secrets) on the shared Kubernetes
   # recipes. Tracks main; RECIPE_PACK_REF can be pinned to a commit if needed.
   RECIPE_PACK_REF: main
-  RECIPE_PACK_PATH: recipepack/azure/aks-recipepack.bicep
+  RECIPE_PACK_PATH: recipe-packs/azure/aks-recipepack.bicep
 
 jobs:
   deploy:
@@ -209,15 +209,15 @@ jobs:
           # Registry and credentials for the Radius.Compute/containerImages recipe.
           # The recipe builds images with the in-pod BuildKit and pushes them to
           # $BUILD_REGISTRY, authenticating with the Kubernetes Secret named
-          # $REGISTRY_SECRET_NAME. That Secret is created on the target cluster by
-          # the app's Radius.Security/secrets resource during `rad deploy` (fed by
-          # the registryUsername/registryPassword parameters injected by the
-          # run-rad-commands action). Only the secret NAME is wired here via the
+          # $REGISTRY_SECRET_NAME. Because the recipe loads that Secret via the
+          # in-cluster provider (the control-plane cluster where dynamic-rp/BuildKit
+          # run), the secret is provisioned directly onto the control plane by the
+          # run-and-teardown action. Only the secret NAME is wired here via the
           # recipe pack's containerImagesRegistrySecretName. $BUILD_REGISTRY is
           # ghcr.io/<owner>/<repo> so images land under the repository's package
           # namespace; it must be lowercase.
           BUILD_REGISTRY=$(echo "${{ vars.RADIUS_BUILD_REGISTRY || format('ghcr.io/{0}', github.repository) }}" | tr '[:upper:]' '[:lower:]')
-          REGISTRY_SECRET_NAME="radius-ghcr-registry-creds"
+          REGISTRY_SECRET_NAME="ghcr-registry-creds"
 
           # Download the default Azure recipe pack from resource-types-contrib,
           # pinned to $RECIPE_PACK_REF. The recipe logic lives upstream; here we
@@ -260,6 +260,29 @@ jobs:
         with:
           environment: ${{ inputs.environment }}
           app-file: ${{ env.APP_FILE }}
+
+      - name: Provision registry credentials on target cluster
+        if: ${{ vars.AZURE_AKS_CLUSTER_NAME != '' }}
+        run: |
+          set -eu
+          REGISTRY_SECRET_NAME="ghcr-registry-creds"
+          NAMESPACE="${{ vars.KUBERNETES_NAMESPACE || 'default' }}"
+          BICEP_APP_NAME=$(grep -oP "name:\s*'\K[^']+" "$APP_FILE" 2>/dev/null | head -1)
+          [ -z "$BICEP_APP_NAME" ] && BICEP_APP_NAME="app"
+          APP_NS="${NAMESPACE}-${BICEP_APP_NAME}"
+          # The containerImages recipe reads the registry secret from the target
+          # cluster (context.runtime.kubernetes.namespace). Provision it there in
+          # both the environment and application namespaces.
+          for NS in "$NAMESPACE" "$APP_NS"; do
+            KUBECONFIG="$RADIUS_TARGET_KUBECONFIG" kubectl get namespace "$NS" >/dev/null 2>&1 \
+              || KUBECONFIG="$RADIUS_TARGET_KUBECONFIG" kubectl create namespace "$NS"
+            KUBECONFIG="$RADIUS_TARGET_KUBECONFIG" kubectl create secret generic "$REGISTRY_SECRET_NAME" \
+              --namespace "$NS" \
+              --from-literal=username="${{ github.actor }}" \
+              --from-literal=password="${{ secrets.GITHUB_TOKEN }}" \
+              --dry-run=client -o yaml | KUBECONFIG="$RADIUS_TARGET_KUBECONFIG" kubectl apply -f -
+            echo "Provisioned $REGISTRY_SECRET_NAME on target cluster namespace $NS"
+          done
 
       - name: Run rad commands
         uses: radius-project/radius/.github/extension/actions/run-rad-commands@main
